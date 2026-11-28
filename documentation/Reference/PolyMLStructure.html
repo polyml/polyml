@@ -326,16 +326,22 @@ val exportSmallToFD: Posix.IO.file_desc * 'a -&gt; unit
       a value as a compact image of the heap, so that another program can read it.
       Each object is written once, so data shared in the heap are shared in the image
       and cycles are preserved. <span class="identifier">exportSmallToFD</span> writes
-      the same image to a file descriptor without building it in memory first. It
-      is only available on Unix.</p>
+      the same image to a file descriptor as it goes rather than building it in memory;
+      only output after a reference back to an object not yet written, as in a cycle,
+      is held until that object is written. It is only available on Unix. Garbage
+      collection waits while it writes, so the reader must not be a thread of the same
+      process. The value must not be changed by another thread during the export.
+      Runtime handles in it, such as streams, are copied as raw memory and mean
+      nothing to the reader.</p>
     <p>All words are little-endian and the size of a Poly/ML word. If the value is
       not a pointer the image is that single word. Otherwise the image is a
       sequence of objects followed by the index of the root object, where the
       n<sup>th</sup> object has the index 2n. Each object is its length word followed
       by its contents. Byte objects are copied unchanged. In other objects tagged
       values are copied unchanged and each pointer is replaced by the index of the
-      object it points to. Code objects and closures are written as a length word
-      with the flags and a zero length, and their contents are not followed.</p>
+      object it points to. Code objects, and closures in 32-in-64 builds, are written
+      as a length word with the flags and a zero length, and their contents are not
+      followed.</p>
   </div>
 </div>
 <div class="entryblock"> 

@@ -38,6 +38,7 @@
 #include <unordered_map>
 #include <algorithm>
 #include <cstring>
+#include <new>
 
 #include "polystring.h"
 #include "scanaddrs.h"
@@ -159,6 +160,7 @@ struct FDWriter
     }
 
     void WriteBytes(const byte *ptr, size_t len) {
+        if (len == 0) return; // An empty Word8Array: &m_buff[pos] would be out of range.
         if (m_holes.empty()) {
             if (len > BUF_SIZE) {
                 Flush();
@@ -329,7 +331,11 @@ struct ProcessExport
                 }
                 ASSERT(val.IsDataPtr());
                 POLYUNSIGNED target = val.AsUnsigned();
-                POLYUNSIGNED value = m_index[target];
+                auto found = m_index.find(target);
+                // Every child was indexed by the scan above unless another thread changed the object since.
+                if (found == m_index.end())
+                    raise_exception_string(taskData, EXC_Fail, "exportSmall: value changed during export");
+                POLYUNSIGNED value = found->second;
                 if (value == UNASSIGNED) { // cycle!
                     writer.AddHole(target);
                 } else {
@@ -361,7 +367,9 @@ POLYUNSIGNED PolySmallExport(POLYUNSIGNED threadId, POLYUNSIGNED obj)
 
         result = taskData->saveVec.push(
             C_string_to_Poly(taskData, (const char*)process.writer.m_buff.data(), process.writer.m_buff.size()));
-    } catch (...) { } // If an ML exception is raised
+    }
+    catch (const std::bad_alloc&) { setMemoryException(taskData); }
+    catch (...) { } // If an ML exception is raised
 
     taskData->saveVec.reset(reset);
     taskData->PostRTSCall();
@@ -383,7 +391,9 @@ POLYUNSIGNED PolySmallExportToFD(POLYUNSIGNED threadId, POLYUNSIGNED fd, POLYUNS
         ProcessExport<FDWriter> process(taskData, FDWriter(taskData, fdInt));
         process.Process(obj);
         process.writer.Flush();
-    } catch (...) { } // If an ML exception is raised
+    }
+    catch (const std::bad_alloc&) { setMemoryException(taskData); }
+    catch (...) { } // If an ML exception is raised
 
     taskData->saveVec.reset(reset);
     taskData->PostRTSCall();
