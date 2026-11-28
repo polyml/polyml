@@ -60,7 +60,9 @@
 
 extern "C" {
     POLYEXTERNALSYMBOL POLYUNSIGNED PolySmallExport(POLYUNSIGNED threadId, POLYUNSIGNED root);
+#if (!defined(_WIN32))
     POLYEXTERNALSYMBOL POLYUNSIGNED PolySmallExportToFD(POLYUNSIGNED threadId, POLYUNSIGNED fd, POLYUNSIGNED root);
+#endif
 }
 
 #define UNASSIGNED (POLYUNSIGNED)-(1 << POLY_TAGSHIFT)
@@ -126,8 +128,12 @@ struct VectorWriter
     }
 };
 
+#if (!defined(_WIN32))
+// Only Unix has Posix file descriptors (see basis/Posix.sml).
 struct FDWriter
 {
+    FDWriter(TaskData *t, int f): taskData(t), fd(f), m_base(0) {}
+
     TaskData *taskData;
     int fd;
     static const size_t BUF_SIZE = 64 * 1024;
@@ -217,10 +223,13 @@ struct FDWriter
         }
     }
 };
+#endif
 
 template<typename Writer>
 struct ProcessExport
 {
+    ProcessExport(TaskData *t, const Writer &w): taskData(t), writer(w) {}
+
     TaskData *taskData;
     Writer writer;
     std::vector<POLYUNSIGNED> m_stack;
@@ -347,7 +356,7 @@ POLYUNSIGNED PolySmallExport(POLYUNSIGNED threadId, POLYUNSIGNED obj)
     Handle result = 0;
 
     try {
-        ProcessExport<VectorWriter> process{.taskData = taskData};
+        ProcessExport<VectorWriter> process(taskData, VectorWriter());
         process.Process(obj);
 
         result = taskData->saveVec.push(
@@ -360,6 +369,7 @@ POLYUNSIGNED PolySmallExport(POLYUNSIGNED threadId, POLYUNSIGNED obj)
     else return result->Word().AsUnsigned();
 }
 
+#if (!defined(_WIN32))
 // RTS call: export directly to file descriptor
 POLYUNSIGNED PolySmallExportToFD(POLYUNSIGNED threadId, POLYUNSIGNED fd, POLYUNSIGNED obj)
 {
@@ -370,10 +380,7 @@ POLYUNSIGNED PolySmallExportToFD(POLYUNSIGNED threadId, POLYUNSIGNED fd, POLYUNS
 
     try {
         int fdInt = getStreamFileDescriptor(taskData, PolyWord::FromUnsigned(fd));
-        ProcessExport<FDWriter> process{
-            .taskData = taskData,
-            .writer = {.taskData = taskData, .fd = fdInt, .m_base = 0}
-        };
+        ProcessExport<FDWriter> process(taskData, FDWriter(taskData, fdInt));
         process.Process(obj);
         process.writer.Flush();
     } catch (...) { } // If an ML exception is raised
@@ -382,11 +389,14 @@ POLYUNSIGNED PolySmallExportToFD(POLYUNSIGNED threadId, POLYUNSIGNED fd, POLYUNS
     taskData->PostRTSCall();
     return TAGGED(0).AsUnsigned();
 }
+#endif
 
 struct _entrypts smallExporterEPT[] =
 {
     { "PolySmallExport",       (polyRTSFunction)&PolySmallExport},
+#if (!defined(_WIN32))
     { "PolySmallExportToFD",   (polyRTSFunction)&PolySmallExportToFD},
+#endif
 
     { NULL, NULL} // End of list.
 };

@@ -59,6 +59,8 @@ sig
 
    val <a href="#export">export</a>: string * (unit -&gt; unit) -&gt; unit
    val <a href="#exportPortable">exportPortable</a>: string * (unit -&gt; unit) -&gt; unit
+   val <a href="#exportSmall">exportSmall</a>: 'a -&gt; Word8Vector.vector
+   val <a href="#exportSmall">exportSmallToFD</a>: Posix.IO.file_desc * 'a -&gt; unit
    val <a href="#shareCommonData">shareCommonData</a> : 'a -&gt; unit
 
    val <a href="#onEntry">onEntry</a> : (unit -&gt; unit) -&gt; unit
@@ -313,6 +315,27 @@ end
       be distributed by avoiding the necessity of having separate object files 
       for each operating system. Note that the file contains machine code so while 
       it is operating-system independent it is not independent of the architecture.</p>
+  </div>
+</div>
+<div class="entryblock">
+  <pre class="entrycode"><a name="exportSmall" id="exportSmall"></a>val exportSmall: 'a -&gt; Word8Vector.vector
+val exportSmallToFD: Posix.IO.file_desc * 'a -&gt; unit
+</pre>
+  <div class="entrytext">
+    <p><span class="identifier">exportSmall</span> writes the data reachable from
+      a value as a compact image of the heap, so that another program can read it.
+      Each object is written once, so data shared in the heap are shared in the image
+      and cycles are preserved. <span class="identifier">exportSmallToFD</span> writes
+      the same image to a file descriptor without building it in memory first. It
+      is only available on Unix.</p>
+    <p>All words are little-endian and the size of a Poly/ML word. If the value is
+      not a pointer the image is that single word. Otherwise the image is a
+      sequence of objects followed by the index of the root object, where the
+      n<sup>th</sup> object has the index 2n. Each object is its length word followed
+      by its contents. Byte objects are copied unchanged. In other objects tagged
+      values are copied unchanged and each pointer is replaced by the index of the
+      object it points to. Code objects and closures are written as a length word
+      with the flags and a zero length, and their contents are not followed.</p>
   </div>
 </div>
 <div class="entryblock"> 

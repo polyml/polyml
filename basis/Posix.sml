@@ -1706,3 +1706,15 @@ in
     val () = PolyML.addPrettyPrinter puid
     val () = PolyML.addPrettyPrinter pgid
 end;
+
+(* PolyML.exportSmallToFD takes a Posix file descriptor so it is only available on Unix. *)
+structure PolyML =
+struct
+    open PolyML
+    local
+        val callSmallExportToFD: Posix.IO.file_desc * word -> unit = RunCall.rtsCallFull2 "PolySmallExportToFD"
+    in
+        (* Write the same image as exportSmall to the file descriptor without building it in memory. *)
+        fun exportSmallToFD(fd: Posix.IO.file_desc, root: 'a): unit = callSmallExportToFD(fd, RunCall.unsafeCast root)
+    end
+end;
