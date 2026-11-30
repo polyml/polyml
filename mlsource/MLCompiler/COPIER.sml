@@ -67,17 +67,8 @@ struct
        type constructors.  More importantly, it identifies a type constructor
        that carries that type ID so that when we copy the values the string
        name is appropriate. *)
-
-    (* Generate new entries for all the elements of the signature.
-       As well as copying the signature it also keeps track of addresses used in
-       the signature for values.  This is needed because when we're constructing a signature
-       we need to know the maximum address used.
-       This is used to two cases only: when we have a named signature with possible sharing or
-       "where types" or when including a signature.  Really these cases should renumber the
-       value entries. *)
-    fun localCopySig(sourceTab, resEnv, mapTypeId, singleLevel, strName, newMap, cacheTail): unit =
+    fun makeTypeCache(sourceTab, strName, mapTypeId, cacheTail) =
     let
-
         fun buildTypeCache(sourceTab, strName, mapTypeId, buildDatatypes, initialCache, cacheTail) =
         let
             (* Process sub-directories first.  That way they will be further down the list. *)
@@ -119,7 +110,7 @@ struct
                         val (copiedEquiv, _) =
                             copyType(equiv,
                                 fn tcon =>
-                                    copyTypeConstrWithCache(tcon, copyId, makeName, initialCache))
+                                    copyTypeConstrWithCache(tcon, copyId, makeName, fn () => initialCache))
                         val copiedId =
                             makeGeneralTypeFunction(arity, copiedEquiv, description, access)
                     in
@@ -141,105 +132,96 @@ struct
                 univFold(sourceTab, foldSubStructs, cacheTail))
         end
 
-        (* Process datatypes.  While processing these we make new entries for every
-           datatype even if they are already in the cache.  That way we end up with
-           the last entry in the list being the most local and that's the one we want
-           to use for type abbreviations and values. *)
-        val datatypeCache =
-            buildTypeCache(sourceTab, strName, mapTypeId, true, (* Datatypes *) [], cacheTail)
-        (* Now add any type abbreviations.  These can refer to datatypes we added in the
-           previous pass but don't reuse type abbreviations we add elsewhere. *)
-        val typeCache =
-            buildTypeCache(sourceTab, strName, mapTypeId, false, (* Type abbreviations. *)datatypeCache, datatypeCache)
+        (* The cache is only built when it is first used. *)
+        val cache = ref NONE
+    in
+        fn () =>
+            case !cache of
+                SOME typeCache => typeCache
+            |   NONE =>
+                let
+                    (* Process datatypes.  While processing these we make new entries for every
+                       datatype even if they are already in the cache.  That way we end up with
+                       the last entry in the list being the most local and that's the one we want
+                       to use for type abbreviations and values. *)
+                    val datatypeCache =
+                        buildTypeCache(sourceTab, strName, mapTypeId, true, (* Datatypes *) [], cacheTail ())
+                    (* Now add any type abbreviations.  These can refer to datatypes we added in the
+                       previous pass but don't reuse type abbreviations we add elsewhere. *)
+                    val typeCache =
+                        buildTypeCache(sourceTab, strName, mapTypeId, false, (* Type abbreviations. *)datatypeCache, datatypeCache)
+                in
+                    cache := SOME typeCache;
+                    typeCache
+                end
+    end
 
-        fun copyTypeCons tcon =
-        let
-            fun copyId(TypeId{idKind=Bound{ offset, ...}, ...}) = SOME(mapTypeId offset)
-            |   copyId _ = NONE
-        in
-            copyTypeConstrWithCache (tcon, copyId, fn s => strName ^ s, typeCache)
-        end
+    fun copyTypeCons(mapTypeId, strName, typeCache) tcon =
+    let
+        fun copyId(TypeId{idKind=Bound{ offset, ...}, ...}) = SOME(mapTypeId offset)
+        |   copyId _ = NONE
+    in
+        copyTypeConstrWithCache (tcon, copyId, fn s => strName ^ s, typeCache)
+    end
 
-        fun copyTyp t = #1(copyType (t, copyTypeCons))
- 
+    fun copyValue(Value{name, typeOf=ValueType(typeOf, templates), class, access, locations, references, ...},
+                  mapTypeId, strName, typeCache) =
+        Value{name=name, typeOf=ValueType(#1(copyType(typeOf, copyTypeCons(mapTypeId, strName, typeCache))), templates),
+              class=class, access=access, locations = locations, references = references }
+
+    fun copyTypeConstrSet(TypeConstrSet(oldConstr, tcConstructors), mapTypeId, strName, typeCache) =
+    let
+        val (newConstr, _) = copyTypeCons(mapTypeId, strName, typeCache) oldConstr
+        (* Copy the value constructors for a datatype. *)
+        val copiedConstrs = map (fn v => copyValue(v, mapTypeId, strName, typeCache)) tcConstructors
+    in
+        TypeConstrSet(newConstr, copiedConstrs)
+    end
+
+    fun copyStruct(Struct { signat, name=structName, access, locations=structLocs, ...}, mapTypeId) =
+    let
+        val Signatures { name=sigName, tab, typeIdMap, firstBoundIndex, locations=sigLocs, ...} = signat
+        (* Just compose the maps. *)
+        val newSig = makeSignature(sigName, tab, firstBoundIndex, sigLocs, composeMaps(typeIdMap, mapTypeId), [])
+    in
+        Struct { name = structName, signat = newSig, access = access, locations = structLocs}
+    end
+
+    (* Copy the entries of a signature into resEnv.  Sub-structures are not copied:
+       their maps are composed. *)
+    fun localCopySig(sourceTab, resEnv, mapTypeId, strName): unit =
+    let
+        val typeCache = makeTypeCache(sourceTab, strName, mapTypeId, fn () => [])
     in
         univFold
             (sourceTab,
             fn (dName: string, dVal: universal, _) =>
             if tagIs structVar dVal
-            then 
-            let
-                val Struct { signat, name=structName, access, locations=structLocs, ...} = tagProject structVar dVal
-                val Signatures { name=sigName, tab, typeIdMap, firstBoundIndex, locations=sigLocs, ...} = signat
-
-                val newSig =
-                    if singleLevel
-                    then (* Just compose the maps. *)
-                        makeSignature(sigName, tab, firstBoundIndex, sigLocs, composeMaps(typeIdMap, mapTypeId), [])
-                    else (* Recursive copy. *)
-                    let
-                        (* Make a new sub-structure. *)
-                        val newTab = makeSignatureTable ();
-                        (* Copy everything into the new signature. *)
-                        val () =
-                            localCopySig 
-                                (tab,
-                                {
-                                    enterType   = fn (s,v) => univEnter (newTab, typeConstrVar, s, v),
-                                    enterStruct = fn (s,v) => univEnter (newTab, structVar,     s, v),
-                                    enterVal    = fn (s,v) => univEnter (newTab, valueVar,      s, v)
-                                },
-                                composeMaps(typeIdMap, mapTypeId), false, strName ^ dName ^ ".", newMap, typeCache)
-                    in
-                        (* If we're copying it all set the resulting map to the new map. *)
-                        makeSignature(sigName, newTab, firstBoundIndex, sigLocs, newMap, [])
-                    end
-                val newStruct =
-                    Struct { name = structName, signat = newSig, access = access, locations = structLocs}
-            in
-                #enterStruct resEnv (dName, newStruct)
-            end (* structures *)
+            then
+                #enterStruct resEnv (dName, copyStruct(tagProject structVar dVal, mapTypeId))
                  
             else if tagIs typeConstrVar dVal
             then
-            let
-                val TypeConstrSet(oldConstr, tcConstructors) = tagProject typeConstrVar dVal
-                val (newConstr, _) = copyTypeCons oldConstr
-                (* Copy the value constructors for a datatype. *)
-       
-                fun copyValueConstr(Value{name, typeOf=ValueType(typeOf, templates), class, access, locations, references, ...}) =
-                    Value{name=name, typeOf=ValueType(copyTyp typeOf, templates), class=class,
-                               access=access, locations = locations, references = references }
-
-                val copiedConstrs = map copyValueConstr tcConstructors
-            in
-                #enterType resEnv (dName, TypeConstrSet(newConstr, copiedConstrs))
-            end
+                #enterType resEnv (dName, copyTypeConstrSet(tagProject typeConstrVar dVal, mapTypeId, strName, typeCache))
 
             (* Finally the values and exceptions. *)
             else if tagIs valueVar dVal
             then
             let
-                val Value {typeOf=ValueType(typeOf, templates), class, name, access, locations, references, ...} =
-                    tagProject valueVar dVal
-                val newType = copyTyp typeOf
-                (* Can save creating a new object if the address and type
-                   are the same as they were. *)
-                val res = Value {typeOf=ValueType(newType, templates), class=class, name=name,
-                                    access=access,locations=locations, references = references}
+                val res as Value {name, ...} = copyValue(tagProject valueVar dVal, mapTypeId, strName, typeCache)
             in
                 #enterVal resEnv (name, res)
             end 
             else (),
             ()
             )
-    end (* fullCopySig *)
+    end (* localCopySig *)
 
     (* Exported versions of these. *)
 
     (* Open a structure or include a signature. *)
     fun openSignature(Signatures{ tab, typeIdMap, ...}, resEnv, strName) =
-        localCopySig(tab, resEnv, typeIdMap, true (* One level. *), strName, typeIdMap, [])
+        localCopySig(tab, resEnv, typeIdMap, strName)
 
     and fullCopyDatatype(oldConstr:typeConstrSet, mapTypeId, strName) =
     let
@@ -253,28 +235,10 @@ struct
                 enterStruct = fn (s, _) => raise Misc.InternalError ("enterStruct "^s),
                 enterVal = fn (s, _) => raise Misc.InternalError ("enterVal "^s)
             }
-        val () = localCopySig(sigSpace, resEnv, mapTypeId, true, strName, fn _ => raise Subscript, [])
+        val () = localCopySig(sigSpace, resEnv, mapTypeId, strName)
     in
         valOf(! resType)
     end
-
-    fun replaceMap(Signatures{tab=sourceTab, name = sourceName, locations, ...},
-                   mapTypeId: int -> typeId, min, boundIds, newMap): signatures =
-    let
-        (* Make a new signature. *)
-        val tab = makeSignatureTable ();
-
-        val tsvEnv =
-        {
-            enterType   = fn (s,v) => univEnter (tab, typeConstrVar, s, v),
-            enterStruct = fn (s,v) => univEnter (tab, structVar, s, v),
-            enterVal = fn (s, v) => univEnter (tab, valueVar, s, v)
-        }
-        (* Copy everything into the new signature. *)
-        val () = localCopySig(sourceTab, tsvEnv, mapTypeId, false, "", newMap, [])
-    in
-        makeSignature(sourceName, tab, min, locations, newMap, boundIds)
-    end (* replaceMap *)
 
     (* Find the maximum run-time offset used for a value or structure in a signature.
        This excludes type IDs. *)
@@ -306,6 +270,7 @@ struct
     struct
         type signatures     = signatures
         type typeConstrSet  = typeConstrSet
+        type typeConstrs    = typeConstrs
         type structVals     = structVals
         type values         = values
         type typeId         = typeId

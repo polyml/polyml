@@ -20,6 +20,7 @@ signature COPIERSIG =
 sig
     type signatures
     type typeConstrSet
+    type typeConstrs
     type structVals
     type values
     type typeId
@@ -31,7 +32,10 @@ sig
                   enterVal   : string * values      -> unit };
     val openSignature: signatures * tsvEnv * string -> unit
     val fullCopyDatatype: typeConstrSet * (int -> typeId) * string -> typeConstrSet
-    val replaceMap: signatures * (int -> typeId) * int * typeId list * (int -> typeId) -> signatures
+    val makeTypeCache: univTable * string * (int -> typeId) * (unit -> typeConstrs list) -> unit -> typeConstrs list
+    val copyTypeConstrSet: typeConstrSet * (int -> typeId) * string * (unit -> typeConstrs list) -> typeConstrSet
+    val copyValue: values * (int -> typeId) * string * (unit -> typeConstrs list) -> values
+    val copyStruct: structVals * (int -> typeId) -> structVals
 
     val getNextRuntimeOffset : signatures -> int
 
@@ -39,6 +43,7 @@ sig
     sig
         type signatures     = signatures
         type typeConstrSet  = typeConstrSet
+        type typeConstrs    = typeConstrs
         type structVals     = structVals
         type values         = values
         type typeId         = typeId

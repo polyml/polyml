@@ -83,7 +83,7 @@ sig
 
     val copyTypeConstrWithCache:
         typeConstrs * (typeId -> typeId option) *
-        (string -> string) * typeConstrs list -> typeConstrs * bool
+        (string -> string) * (unit -> typeConstrs list) -> typeConstrs * bool
 
     (* Copy a type. *)
     val copyType: types * (typeConstrs -> typeConstrs * bool) -> types * bool

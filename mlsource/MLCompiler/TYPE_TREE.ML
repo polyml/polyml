@@ -1260,7 +1260,7 @@ struct
                             sameTypeId(identifier, newId)
                                 andalso #second(splitString tcName) = name
                     in
-                        case List.find cacheMatch cache of
+                        case List.find cacheMatch (cache ()) of
                             SOME tc => (tc, true) (* Use the entry from the cache. *)
                         |   NONE =>
                             (* Either a hidden identifier or alternatively this can happen as part of
@@ -1274,7 +1274,7 @@ struct
                     end
             )
 
-    and copyTypeConstr (tcon, typeMap, mungeName) = copyTypeConstrWithCache(tcon, typeMap, mungeName, [])
+    and copyTypeConstr (tcon, typeMap, mungeName) = copyTypeConstrWithCache(tcon, typeMap, mungeName, fn () => [])
 
     (* Compose typeID maps.  If the first map returns a Bound id we apply the second otherwise
        just return the result of the first. *)
