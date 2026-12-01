@@ -1019,33 +1019,16 @@ struct
        build up a map of typeIDs in the target to type IDs in the candidate
        and that is returned as the result.
        N.B. the map function takes an argument between minTarget and maxTarget. *)
-    fun matchSigs(originalCandidate, originalTarget, near, lno, lex, typeIdEnv, typeEnv)
+    fun matchSigs(candidate (* The structure. *), target (* The signature. *), near, lno, lex, typeEnv)
                         :(int -> typeId) * (int * valueMatching) list =
     let
-        (* TODO: This still copies the types in the candidate and target.  Why can't we just
-           compose the maps?  *)
-        val candidate = (* The structure. *)
-        let
-            val Signatures { typeIdMap, firstBoundIndex, boundIds, ... } = originalCandidate
-            val _ =
-                case boundIds of
-                    [] => ()
-                |   _ => raise Misc.InternalError "Candidate structure with non-empty bound ID list"
-        in
-            if isUndefinedSignature originalCandidate
-            then undefinedSignature
-            else replaceMap(originalCandidate, typeIdMap, firstBoundIndex, [], typeIdEnv)
-        end
-        
-        val target = (* The signature. *)
-        let
-            val Signatures { typeIdMap, firstBoundIndex, boundIds, ... } = originalTarget
-            fun newMap n =
-            if n < firstBoundIndex then typeIdEnv n
-            else List.nth(boundIds, n-firstBoundIndex)
-        in
-            replaceMap(originalTarget, typeIdMap, firstBoundIndex, boundIds, newMap)
-        end
+        val Signatures { boundIds, ... } = candidate
+        val _ =
+            case boundIds of
+                [] => ()
+            |   _ => raise Misc.InternalError "Candidate structure with non-empty bound ID list"
+
+        fun copySubStruct(s, mapTypeId, _, _) = copyStruct(s, mapTypeId)
 
         local
             val minTarget = sigMinTypes target
@@ -1070,17 +1053,35 @@ struct
             fun resultType n = getOpt(Array.sub(matchArray, n-minTarget), tcIdentifier undefConstr)
         end
 
+        (* The copied entries for matchVals. *)
+        datatype matched =
+            MatchedType of typeConstrSet * typeConstrSet
+        |   MatchedStruct of string * structVals * structVals * matched list
+        |   MatchedValue of values option * values
+
         (* Match typeIDs for types. This is slightly more
-           complicated than simply assigning the stamps. *)
-        fun matchNames (candidate, target, structPath) : unit =
+           complicated than simply assigning the stamps.
+           Also copies values for matchVals, which requires all of them to be copied for correctness. *)
+        fun matchNames (candidate, target, structPath, candidCacheTail, targetCacheTail) : matched list =
         if isUndefinedSignature candidate
-        then () (* Suppress unnecessary messages. *)
-        else univFold (sigTab target,
-            fn (dName, dVal, ()) =>
+        then [] (* Suppress unnecessary messages. *)
+        else
+        let
+            val candidCache = makeTypeCache(sigTab candidate, structPath, sigTypeIdMap candidate, candidCacheTail)
+            and targetCache = makeTypeCache(sigTab target, structPath, sigTypeIdMap target, targetCacheTail)
+            fun copyTarget copy entry = copy(entry, sigTypeIdMap target, structPath, targetCache)
+            fun lookupCandidate (tag, copy) dName =
+                case univLookup (sigTab candidate, tag, dName) of
+                    SOME entry => SOME(copy(entry, sigTypeIdMap candidate, structPath, candidCache))
+                |   NONE => NONE
+        in
+        univFold (sigTab target,
+            fn (dName, dVal, matched) =>
             if tagIs typeConstrVar dVal
             then
             let (* See if there is one with the same name. *)
-                val targetSet as TypeConstrSet(target, targetConstrs) = tagProject typeConstrVar dVal;
+                val targetSet as TypeConstrSet(target, targetConstrs) =
+                    copyTarget copyTypeConstrSet (tagProject typeConstrVar dVal);
                 val printTypeEnv = { lookupType = fn _ => NONE, lookupStruct = fn _ => NONE }
                 fun displayType t = displayTypeConstrs(t, errorDepth lex, printTypeEnv)
                 val typeError = sigStructMatchMsg(lex, near, lno, structPath) displayType
@@ -1090,8 +1091,9 @@ struct
                 |   permitsEquality(TypeConstrs{identifier, ...}) = isEquality identifier
             in (* Match up the types. This does certain checks but
                   does not check sharing. Equality is checked for. *)
-                case univLookup (sigTab candidate, typeConstrVar, dName) of
+                case lookupCandidate (typeConstrVar, copyTypeConstrSet) dName of
                     SOME (candidSet as TypeConstrSet(candid, candidConstrs)) =>
+                    (
                         if not (isUndefinedTypeConstr target) (* just in case *)
                         then
                         ( 
@@ -1118,83 +1120,73 @@ struct
                            
                             else () 
                         )
-                        else ()
-                |   NONE => sigStructMissingMsg(lex, near, lno, structPath) displayType targetSet
+                        else ();
+                        MatchedType(candidSet, targetSet) :: matched
+                    )
+                |   NONE => (sigStructMissingMsg(lex, near, lno, structPath) displayType targetSet; matched)
             end
              
             else if tagIs structVar dVal
             then
             let (* and sub-structures. *)
-                val target = (tagProject structVar) dVal;
+                val target = copyTarget copySubStruct (tagProject structVar dVal);
                 (* For each target structure: find a candidate with the 
                    same name and recursively check them. *)
             in
-                case univLookup (sigTab candidate, structVar, dName) of
+                case lookupCandidate (structVar, copySubStruct) dName of
                    SOME candid =>
-                    matchNames (structSignat candid, structSignat target, structPath ^ dName ^ ".")
+                    MatchedStruct(dName, candid, target,
+                        matchNames (structSignat candid, structSignat target, structPath ^ dName ^ ".",
+                                    candidCache, targetCache)) :: matched
                 |  NONE =>
                     let
                         fun displayStructure s =
                             PrettyBlock(0, false, [],
                                 [PrettyString "structure" , PrettyBreak(1, 3), PrettyString(structName s)])
                     in
-                        sigStructMissingMsg(lex, near, lno, structPath) displayStructure target
+                        sigStructMissingMsg(lex, near, lno, structPath) displayStructure target;
+                        matched
                     end
             end
-            else (), (* not a type or structure *)
-          ()  (* default value for fold *)
-        ) (* matchNames *);
+            else if tagIs valueVar dVal
+            then
+                MatchedValue(lookupCandidate (valueVar, copyValue) dName,
+                             copyTarget copyValue (tagProject valueVar dVal)) :: matched
+            else matched, (* not a type, structure or value *)
+          []  (* default value for fold *)
+        )
+        end (* matchNames *);
       
-        val () = matchNames (candidate, target, "");
+        val matched = matchNames (candidate, target, "", fn () => [], fn () => []);
        
         (* Match the values and exceptions in the signatures.
            This actually does the checking of types. *)
-        fun matchVals (candidate, target, structPath): (int * valueMatching) list =
-        if isUndefinedSignature candidate
-        then [] (* Suppress unnecessary messages. *)
-        else (* Map the identifiers first, returning the originals if they are
-           not in the map. *)
+        fun matchVals (structPath, matched): (int * valueMatching) list =
         let
             local
-                fun matchStructures(dName, dVal, matches) =
-                if tagIs typeConstrVar dVal
-                then (* Types *)
-                let (* For each type in the target ... *)
-                    val target as TypeConstrSet(_, targConstrs) = tagProject typeConstrVar dVal
-                in
-                    (* Find a candidate with the same name. *)
-                    case univLookup (sigTab candidate, typeConstrVar, dName) of
-                        SOME (candid as TypeConstrSet(_, candConstrs)) =>
-                            let
-                                (* We don't actually check the value constructors here, just load them if they
-                                   match.  Because of the no-redefinition rule value constructors in the signature
-                                   must also be present in the value environment so we check them there.
-                                   Note: this means we actually pass the constructors twice, once in the value
-                                   environment and also in the constructor set. *)
-                                fun matchConstructor(source, Value{access=Formal addr, ...}, matches) =
-                                        (addr,
-                                            ValueMatch { sourceValue = source, coercion = NoCoercion }) :: matches
-                                |   matchConstructor(_, _, matches) = matches
-                            in
-                                (* Now check that the types match. *)
-                                checkTypeConstrs(candid, target, lookupType, lex, near, lno, typeEnv, structPath);
-                                ListPair.foldl matchConstructor matches (candConstrs, targConstrs)
-                            end
-                    |   NONE => matches (* If the lookup failed ignore
-                                     the error - we've already reported it in matchNames *)
-                end
-       
-                else if tagIs structVar dVal
-                then
-                let (* and each sub-structure *)
-                    val target = tagProject structVar dVal
-                in
-                    (* For each target structure: find a candidate with the same
-                       name and recursively check them. *)
-                    case univLookup (sigTab candidate, structVar, dName) of
-                        SOME candid =>
+                (* For each type in the target with a candidate with the same name ... *)
+                fun matchStructures(MatchedType(candid as TypeConstrSet(_, candConstrs),
+                                                target as TypeConstrSet(_, targConstrs)), matches) =
                         let
-                            val substructMatch = matchVals (structSignat candid, structSignat target, structPath ^ dName ^ ".")
+                            (* We don't actually check the value constructors here, just load them if they
+                               match.  Because of the no-redefinition rule value constructors in the signature
+                               must also be present in the value environment so we check them there.
+                               Note: this means we actually pass the constructors twice, once in the value
+                               environment and also in the constructor set. *)
+                            fun matchConstructor(source, Value{access=Formal addr, ...}, matches) =
+                                    (addr,
+                                        ValueMatch { sourceValue = source, coercion = NoCoercion }) :: matches
+                            |   matchConstructor(_, _, matches) = matches
+                        in
+                            (* Now check that the types match. *)
+                            checkTypeConstrs(candid, target, lookupType, lex, near, lno, typeEnv, structPath);
+                            ListPair.foldl matchConstructor matches (candConstrs, targConstrs)
+                        end
+
+                (* and each sub-structure: recursively check them. *)
+                |   matchStructures(MatchedStruct(dName, candid, target, subMatched), matches) =
+                        let
+                            val substructMatch = matchVals (structPath ^ dName ^ ".", subMatched)
                         in
                             (* Produce the match instructions for the sub-structure. We only
                                include Formal entries here.  It's possible that there might be
@@ -1206,11 +1198,9 @@ struct
                                                         contentsMatch = substructMatch}) :: matches
                             |   _ => matches
                         end
-                    |   NONE => matches (* Ignore the error - we've already reported it in matchNames *)
-                end
-                else matches;
+                |   matchStructures(MatchedValue _, matches) = matches
             in
-                val structureMatches = univFold(sigTab target, matchStructures, [])
+                val structureMatches = List.foldr matchStructures [] matched
             end
 
             fun displayValue(value as Value {name, locations, typeOf=ValueType(typeOf, _), ...}) =
@@ -1254,13 +1244,11 @@ struct
             end
 
             local
-                fun matchLocalValues(dName, dVal, matches) =
-                if tagIs valueVar dVal
-                then
+                fun matchLocalValues(MatchedValue(candidVal, destVal), matches) =
                 let
-                    val destVal as Value { typeOf=ValueType destValType, class=destClass, access=destAccess, ...} = tagProject valueVar dVal
+                    val Value { typeOf=ValueType destValType, class=destClass, access=destAccess, ...} = destVal
                 in
-                    case univLookup (sigTab candidate, valueVar, dName) of
+                    case candidVal of
                         NONE => (sigStructMissingMsg(lex, near, lno, structPath) displayValue destVal; matches)
                     |   SOME (candid as Value { typeOf=ValueType sourceValType, class=sourceClass, ...}) =>
                         let
@@ -1308,15 +1296,15 @@ struct
                                     )
                         end
                 end
-                else matches
+                |   matchLocalValues(_, matches) = matches
             in
-                val matchedValues = univFold(sigTab target, matchLocalValues, structureMatches)
+                val matchedValues = List.foldr matchLocalValues structureMatches matched
             end
         in
             matchedValues
         end (* matchVals *);
         
-        val doMatch = matchVals (candidate, target, ""); (* Do the match. *)
+        val doMatch = matchVals ("", matched); (* Do the match. *)
     in
         (resultType, doMatch) (* Return the function to look up the results. *)
     end (* matchSigs *);
@@ -1469,7 +1457,7 @@ struct
                                and instantiate the variables. *)
                             val (matchResults, matchActions) =
                                 matchSigs (actualArgSig, formalArgSig,
-                                    fn n => displayStructValue(str, n), fullLoc, lex, newTypeIdEnv(), typeEnv);
+                                    fn n => displayStructValue(str, n), fullLoc, lex, typeEnv);
                             (* Record the code to match to this and include instructions to load the typeIDs. *)
                             val () = matchToArgument := matchActions @ makeMatchTypeIds(sigBoundIds formalArgSig)
                         in
@@ -1737,7 +1725,7 @@ struct
 
                 (* Match the signature.  This instantiates entries in typeMap. *)
                 val (matchResults, matchActions) =
-                    matchSigs (resSig, explicitSig, fn n => displayStructValue(str, n), sigLoc, lex, startTypeEnv, typeEnv);
+                    matchSigs (resSig, explicitSig, fn n => displayStructValue(str, n), sigLoc, lex, typeEnv);
                 val () = matchToConstraint := matchActions
 
                 val rSig =
