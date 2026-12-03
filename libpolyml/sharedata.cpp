@@ -737,17 +737,22 @@ POLYUNSIGNED ProcessAddToVector::AddObjectToDepthVector(PolyObject *obj)
         return 0; // Level is zero
     }
 
-    if (space->spaceType == ST_PERMANENT && ((PermanentMemSpace*)space)->isWriteProtected)
+    if (space->spaceType == ST_PERMANENT && !((PermanentMemSpace*)space)->isMutable)
     {
-        // Immutable data in the permanent area can't be merged
-        // because it's read only.  We need to follow the addresses
+        // Immutable data in the permanent area must not be merged,
+        // even when it isn't write-protected (a loaded saved state or
+        // module): merging could make a state point into a child
+        // state loaded above it.  We need to follow the addresses
         // because they may point to mutable areas containing data
         // that can be.  A typical case is the root function pointing
         // at the global name table containing new declarations.
+        // The bitmap is indexed by the length word: an object of length
+        // zero at the top of the space starts one past the bitmap.
         Bitmap *bm = &((PermanentMemSpace*)space)->shareBitmap;
-        if (! bm->TestBit((PolyWord*)obj - space->bottom))
+        uintptr_t bit = ((PolyWord*)obj - 1) - space->bottom;
+        if (! bm->TestBit(bit))
         {
-            bm->SetBit((PolyWord*)obj - space->bottom);
+            bm->SetBit(bit);
             if (! obj->IsByteObject())
                 PushToStack(obj);
         }
@@ -923,7 +928,7 @@ bool ShareDataClass::RunShareData(PolyObject *root)
     for (std::vector<PermanentMemSpace*>::iterator i = gMem.pSpaces.begin(); i < gMem.pSpaces.end(); i++)
     {
         PermanentMemSpace *space = *i;
-        if (space->isWriteProtected)
+        if (!space->isMutable)
         {
             if (! space->shareBitmap.Create(space->spaceSize()))
                 return false;
