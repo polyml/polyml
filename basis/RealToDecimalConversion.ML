@@ -478,6 +478,9 @@ struct
                     Word.andb(Word.>>(Word.fromLargeInt m2, Word.fromInt shift), 0w1) <> 0w0)
                 then 0w1 else 0w0
             val ieeeM2 = Word.toInt(Word.andb(Word.fromInt(floatImplicitBit-1), Word.>>(Word.fromLargeInt m2, Word.fromInt shift) + roundup))
+            (* If rounding up carried into the implicit bit (denormal) or out of the
+               mantissa (normal) the mantissa is now zero and the exponent must go up by one. *)
+            val ieeeExp = if ieeeM2 = 0 andalso roundup <> 0w0 then ieeeExp+1 else ieeeExp
         in
             if ieeeExp > 254 (* Exponent is too large - return infinity *)
             then if sign then floatNegInf else floatPosInf
@@ -549,6 +552,9 @@ struct
                     IntInf.andb(IntInf.~>>(m2, Word.fromInt shift), 1) <> 0)
                 then 1 else 0
             val ieeeM2 = IntInf.andb(doubleImplicitBit-1, IntInf.~>>(m2, Word.fromInt shift) + roundup)
+            (* If rounding up carried into the implicit bit (denormal) or out of the
+               mantissa (normal) the mantissa is now zero and the exponent must go up by one. *)
+            val ieeeExp = if ieeeM2 = 0 andalso roundup <> 0 then ieeeExp+1 else ieeeExp
         in
             if ieeeExp > 2046 (* Exponent is too large - return infinity *)
             then if sign then doubleNegInf else doublePosInf
