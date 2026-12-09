@@ -53,6 +53,7 @@ in
             
             val callExport: string * (unit->unit) -> unit = RunCall.rtsCallFull2 "PolyExport"
             and callExportP: string * (unit->unit) -> unit = RunCall.rtsCallFull2 "PolyExportPortable"
+            and callSmallExport: word -> Word8Vector.vector = RunCall.rtsCallFull1 "PolySmallExport"
         in
             (* The equivalent of atExit except that functions are added to
                the list persistently and of course the functions are executed
@@ -66,6 +67,7 @@ in
             (* Export functions - write out the function and everything reachable from it. *)
             fun export(filename, f) = callExport(filename, runFunction f)
             and exportPortable(filename, f) = callExportP(filename, runFunction f)
+            and exportSmall(root: 'a): Word8Vector.vector = callSmallExport(RunCall.unsafeCast root)
         end
         
         val exportedFileExtension: unit -> string = RunCall.rtsCallFull0 "PolyExportedFileExtension"
