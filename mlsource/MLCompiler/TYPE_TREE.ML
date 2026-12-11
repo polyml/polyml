@@ -1259,8 +1259,12 @@ struct
                         fun cacheMatch (TypeConstrs{identifier, name=tcName, ...}) =
                             sameTypeId(identifier, newId)
                                 andalso #second(splitString tcName) = name
+                        val cached =
+                            case newId of
+                                TypeId{idKind=TypeFn _, ...} => NONE
+                            |   _ => List.find cacheMatch cache
                     in
-                        case List.find cacheMatch cache of
+                        case cached of
                             SOME tc => (tc, true) (* Use the entry from the cache. *)
                         |   NONE =>
                             (* Either a hidden identifier or alternatively this can happen as part of
