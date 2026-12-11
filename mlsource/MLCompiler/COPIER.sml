@@ -78,7 +78,7 @@ struct
     fun localCopySig(sourceTab, resEnv, mapTypeId, singleLevel, strName, newMap, cacheTail): unit =
     let
 
-        fun buildTypeCache(sourceTab, strName, mapTypeId, buildDatatypes, initialCache, cacheTail) =
+        fun buildTypeCache(sourceTab, strName, mapTypeId, cacheTail) =
         let
             (* Process sub-directories first.  That way they will be further down the list. *)
             fun foldSubStructs(dName, dVal, rest) =
@@ -88,7 +88,7 @@ struct
                 val Struct { signat = Signatures { tab, typeIdMap, ...}, ...} = tagProject structVar dVal
             in
                 buildTypeCache(tab, strName ^ dName ^ "." (* Add structure names. *),
-                    composeMaps(typeIdMap, mapTypeId), buildDatatypes, initialCache, rest)
+                    composeMaps(typeIdMap, mapTypeId), rest)
             end
             else rest
 
@@ -109,29 +109,13 @@ struct
                         locations = locations
                     }
             in
-                (* On the first pass we build datatypes, on the second type abbreviations
-                   using the copied datatypes. *)
                 case tcIdentifier tcon of
-                    TypeId{idKind=TypeFn{arity, resType=equiv, ...}, access, description, ...} =>
-                    if buildDatatypes then rest (* Not on this pass. *)
-                    else (* Build a new entry whether the typeID has changed or not. *)
-                    let
-                        val (copiedEquiv, _) =
-                            copyType(equiv,
-                                fn tcon =>
-                                    copyTypeConstrWithCache(tcon, copyId, makeName, initialCache))
-                        val copiedId =
-                            makeGeneralTypeFunction(arity, copiedEquiv, description, access)
-                    in
-                        makeTypeConstructor(makeName(tcName tcon), copiedId, tcLocations tcon) :: rest
-                    end
-
+                    TypeId{idKind=TypeFn _, ...} => rest
                 |   id =>
-                    if not buildDatatypes then rest (* Not on this pass. *)
-                    else
                     (
                         case copyId id of
                             NONE => rest (* Skip (or add to cache?) *)
+                        |   SOME(TypeId{idKind=TypeFn _, ...}) => rest
                         |   SOME newId => makeTypeConstructor (makeName(tcName tcon), newId, tcLocations tcon) :: rest
                     )
             end
@@ -144,13 +128,8 @@ struct
         (* Process datatypes.  While processing these we make new entries for every
            datatype even if they are already in the cache.  That way we end up with
            the last entry in the list being the most local and that's the one we want
-           to use for type abbreviations and values. *)
-        val datatypeCache =
-            buildTypeCache(sourceTab, strName, mapTypeId, true, (* Datatypes *) [], cacheTail)
-        (* Now add any type abbreviations.  These can refer to datatypes we added in the
-           previous pass but don't reuse type abbreviations we add elsewhere. *)
-        val typeCache =
-            buildTypeCache(sourceTab, strName, mapTypeId, false, (* Type abbreviations. *)datatypeCache, datatypeCache)
+           to use for values. *)
+        val typeCache = buildTypeCache(sourceTab, strName, mapTypeId, cacheTail)
 
         fun copyTypeCons tcon =
         let
